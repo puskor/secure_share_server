@@ -26,7 +26,7 @@ const client = new MongoClient(mongoURI, {
 });
 
 async function startServer() {
-
+  try {
     // Connect MongoDB
     await client.connect();
     console.log("✅ Connected to MongoDB");
@@ -44,7 +44,7 @@ async function startServer() {
     });
 
     // ==========================================
-    // ১. MY POSTS: নির্দিষ্ট ইউজারের সকল নিজস্ব পোস্ট নিয়ে আসা (নতুন যুক্ত করা হলো 🚀)
+    // ১. MY POSTS: নির্দিষ্ট ইউজারের সকল নিজস্ব পোস্ট নিয়ে আসা
     // ==========================================
     app.get("/api/posts/my-posts", async (req: Request, res: Response): Promise<any> => {
       try {
@@ -53,7 +53,6 @@ async function startServer() {
           return res.status(400).json({ success: false, message: "userId is required" });
         }
 
-        // postManId-এর সাথে মিল রেখে ইউজারের সব পোস্ট খুঁজে বের করা (Sorting from Newest to Oldest)
         const usersPosts = await postDataCollection
           .find({ postManId: userId as string })
           .sort({ createdAt: -1 })
@@ -124,16 +123,16 @@ async function startServer() {
     });
 
     // Create Post
-    app.post("/api/posts", async (req: Request, res: Response) => {
+    app.post("/api/posts", async (req: Request, res: Response): Promise<any> => {
       try {
         const result = await postDataCollection.insertOne(req.body);
-        res.status(201).json({
+        return res.status(201).json({
           success: true,
           insertedId: result.insertedId,
         });
       } catch (error) {
         console.error(error);
-        res.status(500).json({
+        return res.status(500).json({
           success: false,
           message: "Failed to create post",
         });
@@ -149,12 +148,12 @@ async function startServer() {
           return res.status(400).json({ success: false, message: "userId is required to fetch friend posts!" });
         }
 
-        const currentUser = await usersCollection.findOne({
-          $or: [
-            { _id: new ObjectId(userId as string) },
-            { _id: userId as string }
-          ]
-        });
+        // 🌟 Fix: query object typecast as any to support both ObjectId and string
+        const userQuery = (ObjectId.isValid(userId as string)
+          ? { _id: new ObjectId(userId as string) }
+          : { _id: userId as string }) as any;
+
+        const currentUser = await usersCollection.findOne(userQuery);
 
         if (!currentUser) {
           return res.status(404).json({ success: false, message: "User not found!" });
@@ -229,9 +228,12 @@ async function startServer() {
         const { userId } = req.query;
         if (!userId) return res.status(400).json({ success: false, message: "userId is required" });
 
-        const currentUser = await usersCollection.findOne({
-          $or: [{ _id: new ObjectId(userId as string) }, { _id: userId as string }]
-        });
+        // 🌟 Fix: query object typecast as any
+        const userQuery = (ObjectId.isValid(userId as string)
+          ? { _id: new ObjectId(userId as string) }
+          : { _id: userId as string }) as any;
+
+        const currentUser = await usersCollection.findOne(userQuery);
 
         if (!currentUser) return res.status(404).json({ success: false, message: "User not found" });
 
@@ -245,8 +247,13 @@ async function startServer() {
           ...sentRequests
         ];
 
+        // 🌟 Fix: Typecasted array mapping to prevent 'Condition<ObjectId>' errors
+        const finalExcludedIds = excludedIds.map(id => 
+          typeof id === 'string' && ObjectId.isValid(id) ? new ObjectId(id) : id
+        ) as any[];
+
         const unfriendedUsers = await usersCollection.find({
-          _id: { $nin: excludedIds.map(id => typeof id === 'string' && ObjectId.isValid(id) ? new ObjectId(id) : id) }
+          _id: { $nin: finalExcludedIds }
         }).project({ name: 1, image: 1 }).toArray();
 
         return res.status(200).json({ success: true, data: unfriendedUsers });
@@ -264,8 +271,13 @@ async function startServer() {
 
         if (!userId || !friendId) return res.status(400).json({ success: false, message: "IDs required" });
 
+        // 🌟 Fix: query object typecast as any
+        const userQuery = (ObjectId.isValid(userId)
+          ? { _id: new ObjectId(userId) }
+          : { _id: userId }) as any;
+
         await usersCollection.updateOne(
-          { $or: [{ _id: new ObjectId(userId) }, { _id: userId }] },
+          userQuery,
           { $addToSet: { sentRequests: friendId } }
         );
 
@@ -283,8 +295,9 @@ async function startServer() {
         const { userId } = req.query;
         if (!userId) return res.status(400).json({ success: false, message: "userId is required" });
 
+        // 🌟 Fix: target object fields for array checking defined clearly
         const incomingRequests = await usersCollection.find({
-          sentRequests: { $in: [userId, new ObjectId(userId as string)] }
+          sentRequests: { $in: [userId as string, new ObjectId(userId as string)] } as any
         }).project({ name: 1, image: 1 }).toArray();
 
         return res.status(200).json({ success: true, data: incomingRequests });
@@ -300,23 +313,17 @@ async function startServer() {
       try {
         const { userId, friendId } = req.body;
 
+        const friendQuery = (ObjectId.isValid(friendId) ? { _id: new ObjectId(friendId) } : { _id: friendId }) as any;
+        const userQuery = (ObjectId.isValid(userId) ? { _id: new ObjectId(userId) } : { _id: userId }) as any;
+
         // ১. রিকোয়েস্ট পাঠানো ইউজারের sentRequests থেকে আমার আইডি বাতিল করা
-        await usersCollection.updateOne(
-          { $or: [{ _id: new ObjectId(friendId) }, { _id: friendId }] },
-          { $pull: { sentRequests: userId } }
-        );
+        await usersCollection.updateOne(friendQuery, { $pull: { sentRequests: userId } } as any);
 
         // ২. আমার ফ্রেন্ডলিস্টে তাকে যুক্ত করা
-        await usersCollection.updateOne(
-          { $or: [{ _id: new ObjectId(userId) }, { _id: userId }] },
-          { $addToSet: { friends: friendId } }
-        );
+        await usersCollection.updateOne(userQuery, { $addToSet: { friends: friendId } } as any);
 
         // ৩. তার ফ্রেন্ডলিস্টে আমাকে যুক্ত করা
-        await usersCollection.updateOne(
-          { $or: [{ _id: new ObjectId(friendId) }, { _id: friendId }] },
-          { $addToSet: { friends: userId } }
-        );
+        await usersCollection.updateOne(friendQuery, { $addToSet: { friends: userId } } as any);
 
         return res.status(200).json({ success: true, message: "Friend request accepted!" });
       } catch (error: any) {
@@ -332,17 +339,22 @@ async function startServer() {
         const { userId } = req.query;
         if (!userId) return res.status(400).json({ success: false, message: "userId is required" });
 
-        const currentUser = await usersCollection.findOne({
-          $or: [{ _id: new ObjectId(userId as string) }, { _id: userId as string }]
-        });
+        const userQuery = (ObjectId.isValid(userId as string)
+          ? { _id: new ObjectId(userId as string) }
+          : { _id: userId as string }) as any;
+
+        const currentUser = await usersCollection.findOne(userQuery);
 
         if (!currentUser) return res.status(404).json({ success: false, message: "User not found" });
 
         const friendIds = currentUser.friends || [];
-        const objectFriendIds = friendIds.map(id => ObjectId.isValid(id) ? new ObjectId(id) : id);
+        const objectFriendIds = friendIds.map((id: string) => ObjectId.isValid(id) ? new ObjectId(id) : id);
 
         const friendsList = await usersCollection.find({
-          $or: [{ _id: { $in: objectFriendIds } }, { _id: { $in: friendIds } }]
+          $or: [
+            { _id: { $in: objectFriendIds } },
+            { _id: { $in: friendIds } }
+          ] as any[]
         }).project({ name: 1, image: 1 }).toArray();
 
         return res.status(200).json({ success: true, data: friendsList });
@@ -358,8 +370,11 @@ async function startServer() {
       try {
         const { userId, friendId } = req.body;
 
-        await usersCollection.updateOne({ $or: [{ _id: new ObjectId(userId) }, { _id: userId }] }, { $pull: { friends: friendId } });
-        await usersCollection.updateOne({ $or: [{ _id: new ObjectId(friendId) }, { _id: friendId }] }, { $pull: { friends: userId } });
+        const userQuery = (ObjectId.isValid(userId) ? { _id: new ObjectId(userId) } : { _id: userId }) as any;
+        const friendQuery = (ObjectId.isValid(friendId) ? { _id: new ObjectId(friendId) } : { _id: friendId }) as any;
+
+        await usersCollection.updateOne(userQuery, { $pull: { friends: friendId } } as any);
+        await usersCollection.updateOne(friendQuery, { $pull: { friends: userId } } as any);
 
         return res.status(200).json({ success: true, message: "Unfriended successfully!" });
       } catch (error: any) {
@@ -367,15 +382,18 @@ async function startServer() {
       }
     });
 
-    // Old Add Friend API (ট্যাব সিস্টেমের বাইরে ব্যাকআপ হিসেবে রাখা হলো)
+    // Old Add Friend API
     app.post("/api/user/add-friend", async (req: Request, res: Response): Promise<any> => {
       try {
         const { userId, friendId } = req.body;
         if (!userId || !friendId) return res.status(400).json({ success: false, message: "Both IDs required!" });
         if (userId === friendId) return res.status(400).json({ success: false, message: "Cannot add yourself!" });
 
-        await usersCollection.updateOne({ $or: [{ _id: new ObjectId(userId) }, { _id: userId }] }, { $addToSet: { friends: friendId } });
-        await usersCollection.updateOne({ $or: [{ _id: new ObjectId(friendId) }, { _id: friendId }] }, { $addToSet: { friends: userId } });
+        const userQuery = (ObjectId.isValid(userId) ? { _id: new ObjectId(userId) } : { _id: userId }) as any;
+        const friendQuery = (ObjectId.isValid(friendId) ? { _id: new ObjectId(friendId) } : { _id: friendId }) as any;
+
+        await usersCollection.updateOne(userQuery, { $addToSet: { friends: friendId } } as any);
+        await usersCollection.updateOne(friendQuery, { $addToSet: { friends: userId } } as any);
 
         return res.status(200).json({ success: true, message: "Successfully added to friend list!" });
       } catch (error: any) {
@@ -384,7 +402,7 @@ async function startServer() {
     });
 
     // ==========================================
-    // 🔐 VERIFY PRIVATE POST PASSCODE: প্রাইভেট পোস্টের পাসকোড ভেরিফিকেশন (নতুন যুক্ত হলো)
+    // 🔐 VERIFY PRIVATE POST PASSCODE: প্রাইভেট পোস্টের পাসকোড ভেরিফিকেশন
     // ==========================================
     app.post("/api/posts/verify-private", async (req: Request, res: Response): Promise<any> => {
       try {
@@ -394,24 +412,21 @@ async function startServer() {
           return res.status(400).json({ success: false, message: "Post ID and Passcode are required!" });
         }
 
-        // মঙ্গোডিবি ObjectId ভ্যালিডেশন
-        const query = ObjectId.isValid(postId)
+        // 🌟 Fix: query object typecast as any to satisfy compiler criteria
+        const query = (ObjectId.isValid(postId)
           ? { _id: new ObjectId(postId as string) }
-          : { _id: postId as string };
+          : { _id: postId as string }) as any;
 
-        // ডাটাবেজ থেকে পোস্টটি খুঁজে বের করা
         const post = await postDataCollection.findOne(query);
 
         if (!post) {
           return res.status(404).json({ success: false, message: "Post not found!" });
         }
 
-        // পাসকোড চেক করা
         if (post.passcode !== passcode) {
           return res.status(401).json({ success: false, message: "Incorrect Passcode! Access Denied." });
         }
 
-        // পাসকোড মিললে সম্পূর্ণ পোস্ট ডাটা রিটার্ন করা হবে
         return res.status(200).json({
           success: true,
           message: "Decryption successful!",
@@ -436,6 +451,11 @@ async function startServer() {
     app.listen(PORT, () => {
       console.log(`🚀 Server running on http://localhost:${PORT}`);
     });
-  } 
+
+  } catch (err) {
+    console.error("❌ Failed to start server:", err);
+    process.exit(1);
+  }
+}
 
 startServer();
